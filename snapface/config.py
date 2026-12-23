@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT / "assets"
 YUNET_PATH = ASSETS_DIR / "face_detection_yunet_2023mar.onnx"
+LEARNED_WARP_PATH = ASSETS_DIR / "learned_warp.pt"
 
 
 @dataclass

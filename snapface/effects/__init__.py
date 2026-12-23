@@ -7,10 +7,11 @@ from .swirl import Swirl
 from .mirror import Mirror
 from .kaleidoscope import Kaleidoscope
 from .zone import BigEyes, BigMouth
+from .learned import Learned
 
 _EFFECTS: dict[str, type[Effect]] = {}
 
-for _cls in (Identity, Bulge, Pinch, Swirl, Mirror, Kaleidoscope, BigEyes, BigMouth):
+for _cls in (Identity, Bulge, Pinch, Swirl, Mirror, Kaleidoscope, BigEyes, BigMouth, Learned):
     _EFFECTS[_cls.name] = _cls
 
 
