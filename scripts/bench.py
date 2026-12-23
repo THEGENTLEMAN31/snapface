@@ -36,6 +36,26 @@ def _photo(path: str | None) -> np.ndarray:
     return cv2.imread(str(dst))
 
 
+def make_clip(path: Path, photo: np.ndarray, seconds: float = 6.0,
+              fps: int = 30, size: tuple[int, int] = (1280, 720)) -> Path:
+    """Fabrique une vidéo de test (zoom/pan lent sur la photo) si elle n'existe pas."""
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    h, w = photo.shape[:2]
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), size)
+    n = max(int(seconds * fps), 1)
+    for i in range(n):
+        s = 1.0 + 0.15 * i / n
+        cw, ch = max(int(w / s), 16), max(int(h / s), 16)
+        x0 = int((w - cw) * (0.5 + 0.25 * np.sin(np.pi * i / n)))
+        y0 = int((h - ch) * (0.45 + 0.15 * np.cos(np.pi * i / n)))
+        writer.write(cv2.resize(photo[y0:y0 + ch, x0:x0 + cw], size))
+    writer.release()
+    print(f"[OK] clip de test généré: {path} ({seconds:.0f} s)")
+    return path
+
+
 def _stats(xs: list[float]) -> tuple[float, float]:
     return statistics.median(xs), float(np.percentile(xs, 90))
 
@@ -160,6 +180,9 @@ def main() -> int:
     report = {"torch": torch.__version__, "cuda": torch.cuda.is_available(),
               "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
               "crop_size": args.crop_size, "devices": {}}
+    video = Path(args.video)
+    if not video.exists():
+        video = make_clip(video, _photo(args.image))
     for dev in devices:
         print(f"=== {dev.upper()} ===")
         stages = bench_stages(dev, args.image, args.crop_size, args.iters)
@@ -171,18 +194,17 @@ def main() -> int:
         print(f"{'TOTAL':14s} {stages['total']['median_ms']:7.2f}ms "
               f"-> {stages['fps_max']:.1f} fps max")
         entry = {"stages": stages}
-        if Path(args.video).exists():
-            stream = bench_stream(dev, Path(args.video), args.frames, args.crop_size)
-            entry["stream"] = stream
-            print(f"flux video 1280x720 : {stream['fps']:.1f} fps, "
-                  f"{stream['median_ms']:.2f} ms/frame, "
-                  f"visage sur {stream['frames_avec_visage_pct']:.0f}% des frames")
-            raw = bench_tracker(Path(args.video), args.frames, smooth=False)
-            smooth = bench_tracker(Path(args.video), args.frames, smooth=True)
-            entry["stabilite"] = {"sans_lissage": raw, "avec_lissage": smooth}
-            print(f"jitter bbox : {raw['jitter_px']:.2f} px sans lissage -> "
-                  f"{smooth['jitter_px']:.2f} px avec (x{raw['jitter_px'] / max(smooth['jitter_px'], 1e-6):.1f})")
-            print(f"taille bbox : {raw['taille_cv_pct']:.2f}% -> {smooth['taille_cv_pct']:.2f}% (CV)")
+        stream = bench_stream(dev, video, args.frames, args.crop_size)
+        entry["stream"] = stream
+        print(f"flux video 1280x720 : {stream['fps']:.1f} fps, "
+              f"{stream['median_ms']:.2f} ms/frame, "
+              f"visage sur {stream['frames_avec_visage_pct']:.0f}% des frames")
+        raw = bench_tracker(video, args.frames, smooth=False)
+        smooth = bench_tracker(video, args.frames, smooth=True)
+        entry["stabilite"] = {"sans_lissage": raw, "avec_lissage": smooth}
+        print(f"jitter bbox : {raw['jitter_px']:.2f} px sans lissage -> "
+              f"{smooth['jitter_px']:.2f} px avec (x{raw['jitter_px'] / max(smooth['jitter_px'], 1e-6):.1f})")
+        print(f"taille bbox : {raw['taille_cv_pct']:.2f}% -> {smooth['taille_cv_pct']:.2f}% (CV)")
         report["devices"][dev] = entry
         print()
 
