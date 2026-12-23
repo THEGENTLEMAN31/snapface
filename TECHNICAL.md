@@ -135,6 +135,9 @@ Le même poids est utilisé pour `bulge`/`pinch`, conformément à la formule
 d'origine : un poids `(1 − r/R)²` concentrait la déformation sur quelques
 pixels et la rendait à peine visible.
 
+Ces huit effets restent des formules écrites à la main. Le neuvième,
+`learned` (voir §16), abandonne la formule : c'est un champ *optimisé*.
+
 ### 9. Transitions par interpolation de grilles
 
 Deux effets de même taille produisent deux grilles `(1,2,H,W)`. Une seule
@@ -212,7 +215,42 @@ Les transitions utilisent le morph de grilles existant : un seul
 `grid_sample` sur une grille interpolée. Rendu complet : 870 frames 720p en
 ~34 s sur ce poste, soit ~26 fps de rendu offline (la vidéo, elle, est à 30 fps).
 
-### 16. Options écartées
+### 16. Le seul effet *optimisé* : le warp appris
+
+Les huit effets historiques sont des formules : un rayon, une force, un poids
+`(1-(r/R)^2)^2`. Un filtre Snap dit exactement la même chose. Pour sortir de ce
+schéma, `learned` inverse la façon d'écrire l'effet : on ne décrit plus le
+*champ*, on décrit **ce qu'on veut obtenir**.
+
+Objectif : le facteur d'agrandissement local vaut `1/det J` du champ
+d'échantillonnage. On demande 1,45 autour des yeux, 1,28 autour de la bouche,
+avec une gaussienne de rayon 0,24 / 0,20 comme pondération spatiale. Le champ
+est un réseau de contrôle **9×9** (98 paramètres libres, le bord restant à zéro)
+interpolé en bicubique vers 128² pour le calcul du Jacobien.
+
+Trois contraintes évitent les solutions dégénérées :
+
+- **variation totale** sur la grille de contrôle : pas de pli local ;
+- **bord figé à zéro** : la déformation ne tire jamais le fond de l'image, donc
+  pas de halo au recollage (le masque elliptique ne suffirait pas) ;
+- **pénalité anti-pli** `relu(0,4 - det J)²` : le champ reste inversible.
+
+Adam, 500 itérations, 3,8 s sur ce GPU. Mesures finales sur un crop de 256 :
+yeux ×1,48, bouche ×1,34 (cibles 1,45 / 1,28), déplacement maximal 8,7 px,
+magnification contenue dans [0,83 ; 1,51] — aucun pli. Le champ pèse 2,7 Ko
+(`assets/learned_warp.pt`) et vit dans le **repère normalisé du visage**, donc
+il se transfère d'une photo à n'importe quel visage détecté.
+
+En live, le coût est celui d'une addition de tenseurs : **0,07 ms** quand la
+grille doit être reconstruite (upsample du champ 9×9), **0,0005 ms** quand elle
+est en cache, c'est-à-dire à chaque frame stable. Autrement dit, la partie
+« réfléchie » du projet est payée une fois hors ligne, pas à 30 fps.
+
+Limites : deux zones seulement (yeux, bouche), champ statique — un visage très
+incliné décale légèrement les zones ; le raffinement serait de refitter le champ
+toutes les N frames sur les landmarks courants (0,3 s, donc hors boucle).
+
+### 17. Options écartées
 
 - **Transfert de style neuronal (AdaIN)** : ~18 ms par frame sur ce GPU, plus
   une incohérence temporelle qui exigerait un blending par flux — pour un
@@ -239,9 +277,10 @@ Les transitions utilisent le morph de grilles existant : un seul
 ## Reproductibilité
 
 ```bash
-./.venv/bin/python -m pytest                      # 47 tests
+./.venv/bin/python -m pytest                      # 56 tests
 ./.venv/bin/python scripts/bench.py --json b.json # perfs + jitter A/B
 ./.venv/bin/python scripts/generate_samples.py --dir samples
+./.venv/bin/python scripts/fit_warp.py            # warp appris (3,8 s GPU)
 ./.venv/bin/python scripts/demo.py                # showreel out/demo.mp4
 ./.venv/bin/python scripts/review.py --video out.mp4 --strict
 ```

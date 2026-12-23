@@ -29,8 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--video", type=str, help="Chemin vidéo (avec --source video)")
     p.add_argument("--cam", type=int, default=0, help="Indice de la webcam (défaut: 0)")
     p.add_argument("--effect", type=str, default="identity",
-                   help="Effet initial (identity, bulge, pinch, swirl, mirror, "
-                        "kaleidoscope, big_eyes, big_mouth)")
+                   help="Effet initial (identity, bulge, pinch, swirl, mirror, kaleidoscope, "
+                        "big_eyes, big_mouth, learned)")
     p.add_argument("--effect-param", action="append", default=[], type=_parse_effect_param,
                    metavar="KEY=VALUE", help="Paramètre d'effet, répétable (ex: strength=0.5)")
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto",

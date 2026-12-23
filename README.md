@@ -10,6 +10,13 @@ recollé avec un masque de fusion elliptique. Le reste de la boucle (capture,
 fusion, encodage) reste en OpenCV/numpy : PyTorch ne touche que le crop du
 visage.
 
+La différence avec un filtre classique tient dans l'effet `learned` : la
+déformation n'y est pas une formule écrite à la main, mais un **champ 9×9
+optimisé par Adam à travers `grid_sample`** pour atteindre un objectif
+d'agrandissement local, sous contraintes de lissure et d'inversibilité. Le champ
+vit dans le repère normalisé du visage : calculé une fois, il s'applique en live
+pour **0,07 ms** (0,0005 ms une fois la grille en cache).
+
 Mesuré sur RTX 3050 Laptop, 1280×720, `scripts/bench.py` :
 
 | Étage | CUDA | CPU |
@@ -39,7 +46,7 @@ Touches en cours d'exécution :
 
 | Touche | Action |
 |---|---|
-| `1` … `8` | changer d'effet (transition morph) |
+| `1` … `9` | changer d'effet (transition morph) |
 | `d` | maillage de déformation + landmarks YuNet |
 | `s` | split avant/après (charnière au centre du visage) |
 | `q` / `Échap` | quitter |
@@ -56,6 +63,39 @@ Touches en cours d'exécution :
 | 6 | `kaleidoscope` | `segments`, `spin` | repli angulaire |
 | 7 | `big_eyes` | `strength`, `radius` | yeux agrandis (ancrés sur les landmarks) |
 | 8 | `big_mouth` | `strength`, `radius` | bouche agrandie (ancrée sur les landmarks) |
+| 9 | `learned` | `field` | warp optimisé : yeux ×1,48, bouche ×1,34 |
+
+## Le warp appris
+
+Un filtre « gros yeux » s'écrit d'habitude comme un blob radial : une formule
+avec un rayon et une force, réglés à la main. Ici on ne décrit que **le
+résultat attendu** — combien de fois les yeux et la bouche doivent être agrandis
+— et l'optimiseur trouve le champ de déformation :
+
+```bash
+./.venv/bin/python scripts/fit_warp.py                          # cible canonique
+./.venv/bin/python scripts/fit_warp.py --image photo.jpg        # ancré sur un visage
+./.venv/bin/python scripts/fit_warp.py --eye-mag 1.6 --preview out/fit.png
+```
+
+L'objectif est le **Jacobien** du champ : on demande `1/det J = 1,45` autour des
+yeux, `1,28` autour de la bouche, avec une pénalité de variation totale, un bord
+de champ figé à zéro (la déformation ne tire jamais le fond) et une contrainte
+anti-pli (`det J > 0,4`). 500 itérations Adam sur 98 paramètres, 3,8 s sur GPU,
+puis un fichier de 2,7 Ko (`assets/learned_warp.pt`).
+
+Le résultat mesuré sur un crop de 256 : yeux ×1,48, bouche ×1,34, déplacement
+maximal 8,7 px, aucune couture. Et surtout : changer la cible (yeux ×2, bouche
+×1,1, visage affiné) ne demande aucune ligne de code, seulement une autre
+optimisation.
+
+```bash
+./.venv/bin/python main.py --effect learned
+```
+
+Le champ livré est calé sur une anatomie canonique (yeux à ±0,11 de largeur,
+bouche à 0,71 de hauteur), pas sur la photo de test : c'est ce qui lui permet de
+se poser sur n'importe quel visage détecté.
 
 ## Démonstration
 
@@ -116,9 +156,10 @@ headless, `--clean` supprime la fenêtre et la vidéo reste propre.
 ## Vérification
 
 ```bash
-./.venv/bin/python -m pytest                        # 47 tests
+./.venv/bin/python -m pytest                        # 56 tests
 ./.venv/bin/python scripts/generate_samples.py      # PNG par effet + index.html
 ./.venv/bin/python scripts/bench.py                 # ms/étage, GPU vs CPU, jitter
+./.venv/bin/python scripts/fit_warp.py --preview out/fit.png   # warp appris
 ./.venv/bin/python scripts/review.py --video out.mp4 --strict
 ```
 

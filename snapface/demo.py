@@ -27,6 +27,7 @@ EFFECT_INFO = {
     "kaleidoscope": ("kaleidoscope", "6 secteurs angulaires replies"),
     "big_eyes": ("gros yeux", "ancrage sur les yeux detectes par YuNet"),
     "big_mouth": ("grande bouche", "ancrage sur les coins de bouche YuNet"),
+    "learned": ("warp appris", "champ 9x9 optimise par Adam a travers grid_sample"),
 }
 
 
@@ -127,6 +128,16 @@ def _overlay(frame: np.ndarray, seg: Segment, size: tuple[int, int]) -> None:
     render.draw_banner(frame, f"{seg.index}/{seg.count} - {name}", desc)
 
 
+def _draw_zones(frame: np.ndarray, effect, box) -> None:
+    """Zones où l'optimiseur a demandé un agrandissement, avec le facteur obtenu."""
+    for u, v, mag, sigma in getattr(effect, "zones", []):
+        cx, cy = box[0] + (u + 1.0) * 0.5 * box[2], box[1] + (v + 1.0) * 0.5 * box[3]
+        axes = (max(int(sigma * 0.5 * box[2]), 8), max(int(sigma * 0.5 * box[3]), 8))
+        cv2.ellipse(frame, (int(cx), int(cy)), axes, 0, 0, 360, render.YELLOW, 1, cv2.LINE_AA)
+        render.draw_text(frame, f"x{mag:.2f}", (int(cx) + axes[0] + 6, int(cy) + 5), 0.6,
+                         render.YELLOW, 1)
+
+
 def make_showreel(cfg: Config, frames: Callable[[int, float], np.ndarray],
                   out_path: Path, size: tuple[int, int] = (1280, 720),
                   fps: float = 30.0, per_effect: float = 3.0,
@@ -167,6 +178,8 @@ def make_showreel(cfg: Config, frames: Callable[[int, float], np.ndarray],
                 render.draw_grid(out, grid, info["box"])
                 render.draw_landmarks(out, info["anchors"], info["box"])
                 render.draw_box(out, info["box"])
+                if seg.effect in pipe.effects:
+                    _draw_zones(out, pipe.effects[seg.effect], info["box"])
             if raw is not None:
                 at = 0.5 if info["box"] is None else \
                     (info["box"][0] + info["box"][2] / 2) / out.shape[1]
