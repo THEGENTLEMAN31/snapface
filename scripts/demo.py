@@ -1,7 +1,7 @@
 """Génère un showreel MP4 de tous les effets, sans webcam comme avec.
 
 Usage :
-    ./.venv/bin/python scripts/demo.py                     # photo de test + GPU
+    ./.venv/bin/python scripts/demo.py                     # -> out/showreel.mp4
     ./.venv/bin/python scripts/demo.py --image photo.jpg --per-effect 2.5
     ./.venv/bin/python scripts/demo.py --source webcam --out out/demo_cam.mp4
 """
@@ -98,7 +98,7 @@ def main() -> int:
     ap.add_argument("--source", choices=["image", "webcam", "video"], default="image")
     ap.add_argument("--image", default=None, help="Photo d'entrée (mode image)")
     ap.add_argument("--video", default=None, help="Vidéo d'entrée (mode video)")
-    ap.add_argument("--out", default="out/demo.mp4", help="MP4 de sortie")
+    ap.add_argument("--out", default="out/showreel.mp4", help="MP4 de sortie")
     ap.add_argument("--per-effect", type=float, default=3.0,
                     help="Durée par effet en secondes (défaut: 3.0)")
     ap.add_argument("--fps", type=int, default=30)

@@ -103,7 +103,7 @@ Un showreel complet (tous les effets, maillage, split avant/après, cartons)
 se génère en une commande, sans caméra :
 
 ```bash
-./.venv/bin/python scripts/demo.py                 # -> out/demo.mp4 (~29 s)
+./.venv/bin/python scripts/demo.py                 # -> out/showreel.mp4 (~32 s)
 ./.venv/bin/python scripts/demo.py --per-effect 2  # version courte
 ./.venv/bin/python scripts/demo.py --source webcam --out out/demo_cam.mp4
 ```

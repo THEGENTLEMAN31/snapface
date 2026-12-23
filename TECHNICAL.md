@@ -281,7 +281,7 @@ toutes les N frames sur les landmarks courants (0,3 s, donc hors boucle).
 ./.venv/bin/python scripts/bench.py --json b.json # perfs + jitter A/B
 ./.venv/bin/python scripts/generate_samples.py --dir samples
 ./.venv/bin/python scripts/fit_warp.py            # warp appris (3,8 s GPU)
-./.venv/bin/python scripts/demo.py                # showreel out/demo.mp4
+./.venv/bin/python scripts/demo.py                # showreel out/showreel.mp4
 ./.venv/bin/python scripts/review.py --video out.mp4 --strict
 ```
 
