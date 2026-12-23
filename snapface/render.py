@@ -25,8 +25,9 @@ def draw_text(img, s: str, xy: tuple, scale: float = 0.6, color=GREEN,
 
 def draw_hud(frame: np.ndarray, effect: str, fps: float, device: str,
              extra: str = "") -> None:
-    """Bandeau haut-gauche : effet, fps, device."""
-    draw_text(frame, f"SnapFace - {effect} - {fps:.0f} FPS - {device.upper()}", (14, 34), 0.8)
+    """Bandeau haut-gauche : effet, fps (si connus), device."""
+    rate = f" - {fps:.0f} FPS" if fps > 0 else ""
+    draw_text(frame, f"SnapFace - {effect}{rate} - {device.upper()}", (14, 34), 0.8)
     if extra:
         draw_text(frame, extra, (14, 64), 0.55, YELLOW)
 
