@@ -51,3 +51,24 @@ def test_image_mode_actually_changes_pixels(photo: Path, tmp_path: Path):
 def test_unknown_effect_raises():
     with pytest.raises(ValueError):
         Pipeline(Config(effect="nope"), source="image", image_path="x.jpg")
+
+
+def test_identity_does_not_touch_the_frame(photo: Path):
+    """L'effet témoin doit rendre la frame strictement inchangée (aucun rééchantillonnage)."""
+    img = cv2.imread(str(photo))
+    pipe = Pipeline(Config(effect="identity", clean=True, device="cpu"), source="image",
+                    image_path=str(photo))
+    out, info = pipe.process(img.copy(), 0.0)
+    assert info["box"] is not None, "la photo de test doit contenir un visage"
+    assert np.array_equal(out, img)
+
+
+def test_split_keeps_a_raw_copy(photo: Path):
+    """Avec --split, la moitié brute ne doit pas être la frame déjà traitée."""
+    img = cv2.imread(str(photo))
+    pipe = Pipeline(Config(effect="swirl", clean=True, split=True, device="cpu"),
+                    source="image", image_path=str(photo))
+    out, info = pipe.process(img.copy(), 0.0)
+    assert pipe.raw_frame is not None and pipe.raw_frame is not out
+    assert np.array_equal(pipe.raw_frame, img)
+    assert not np.array_equal(out, img)

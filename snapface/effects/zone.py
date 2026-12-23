@@ -5,6 +5,7 @@ from .base import Effect, anchor_uv, falloff
 
 class BigEyes(Effect):
     name = "big_eyes"
+    uses_anchors = True
     defaults = {"strength": 0.55, "radius": 0.30}
 
     def warp(self, grid, anchors=None):
@@ -22,6 +23,7 @@ class BigEyes(Effect):
 
 class BigMouth(Effect):
     name = "big_mouth"
+    uses_anchors = True
     defaults = {"strength": 0.5, "radius": 0.34}
 
     def warp(self, grid, anchors=None):

@@ -41,6 +41,7 @@ class Effect(ABC):
 
     name: str = "base"
     defaults: dict = {}
+    uses_anchors: bool = False
 
     def __init__(self, device: str = "cpu", **params):
         self.device = device
@@ -57,11 +58,12 @@ class Effect(ABC):
         self.gain = float(gain)
 
     def grid_for(self, h: int, w: int, anchors: dict | None = None) -> torch.Tensor:
-        """Grille déformée, mise en cache tant que la taille et les ancres sont stables."""
-        key = (h, w, tuple(sorted(anchors.items())) if anchors else None)
+        """Grille déformée, mise en cache tant que la taille (et les ancres) sont stables."""
+        moving = (anchors if self.uses_anchors else None)
+        key = (h, w, tuple(sorted(moving.items())) if moving else None)
         if self.gain == 1.0 and key in self._cache:
             return self._cache[key]
-        grid = self.warp(create_grid(h, w, self.device), anchors)
+        grid = self.warp(create_grid(h, w, self.device), moving)
         if self.gain == 1.0:
             if len(self._cache) > 6:
                 self._cache.clear()
