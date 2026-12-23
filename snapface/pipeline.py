@@ -1,7 +1,9 @@
 """Pipeline : capture -> suivi -> effet PyTorch -> fusion -> affichage/enregistrement."""
 import os
 
-os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+if os.environ.get("DISPLAY"):
+    # OpenCV 5 n'embarque pas de plugin Qt Wayland : xcb via XWayland.
+    os.environ["QT_QPA_PLATFORM"] = "xcb"
 import math
 import time
 from collections import deque
@@ -22,7 +24,25 @@ from .writer import FrameWriter
 KEYS = [str(i) for i in range(1, 10)]
 
 
+def open_capture(cfg: Config, source: str = "webcam",
+                 video_path: str | None = None):
+    """Ouvre la source (webcam en MJPG 1280x720 ou fichier) -> (cap, est_fichier)."""
+    if source == "video":
+        cap = cv2.VideoCapture(video_path)
+        return (cap, True) if cap.isOpened() else (None, True)
+    cap = cv2.VideoCapture(cfg.cam_index)
+    if not cap.isOpened():
+        return None, False
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FPS, float(cfg.fps_target))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.input_w)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.input_h)
+    return cap, False
+
+
 class Pipeline:
+    """Boucle temps réel : capture, détection/suivi, warp PyTorch, fusion."""
+
     def __init__(self, cfg: Config, source: str = "webcam",
                  image_path: str | None = None, video_path: str | None = None):
         self.cfg = cfg
@@ -44,12 +64,28 @@ class Pipeline:
         self.tracker = BoxTracker(min_cutoff=cfg.min_cutoff if smooth else 1e6,
                                   beta=cfg.beta if smooth else 0.0)
         self.detector = FaceDetector(conf_threshold=cfg.conf_threshold)
-        self.timings = {"detect": deque(maxlen=60), "warp": deque(maxlen=60),
-                        "paste": deque(maxlen=60), "loop": deque(maxlen=60)}
+        self.timings = {"detect": deque(maxlen=120), "warp": deque(maxlen=120),
+                        "paste": deque(maxlen=120), "loop": deque(maxlen=120)}
+        self.stats = {"frames": 0, "faces": 0}
         self.fps = 0.0
         self._t0 = time.monotonic()
         self._frame_idx = 0
+        self._window = False
         self.raw_frame: np.ndarray | None = None
+        if self.device == "cuda":
+            self._warmup()
+
+    def _warmup(self) -> None:
+        """Préchauffe les noyaux CUDA : évite un gel de ~200 ms à la première frame."""
+        try:
+            import torch
+            dummy = torch.zeros(1, 3, self.cfg.crop_size, self.cfg.crop_size,
+                                device=self.device)
+            for effect in self.effects.values():
+                effect.apply(dummy)
+            torch.cuda.synchronize()
+        except Exception:
+            pass
 
     def _pick_device(self) -> str:
         if self.cfg.device == "auto":
@@ -62,8 +98,13 @@ class Pipeline:
 
     # --- traitement d'une frame -------------------------------------------
     def process(self, frame: np.ndarray, t: float) -> tuple[np.ndarray, dict]:
-        """Retourne (frame traité, infos {grid, box, anchors})."""
-        self.raw_frame = frame
+        """Retourne (frame traité, infos {grid, box, anchors}).
+
+        Le frame d'entrée est modifié en place : c'est celui qui est affiché et
+        écrit, sans HUD. `raw_frame` garde la copie brute pour le split.
+        """
+        self.raw_frame = frame.copy() if self.cfg.split else frame
+        self.stats["frames"] += 1
         info: dict = {"grid": None, "box": None, "anchors": None}
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         t0 = time.perf_counter()
@@ -72,13 +113,23 @@ class Pipeline:
             det = self.detector.detect(frame)
         self.timings["detect"].append(time.perf_counter() - t0)
 
-        box = self.tracker.update(det, gray, time.monotonic())
-        if box is None or self.cfg.preview:
+        box = self.tracker.update(det, gray, t)
+        if box is None:
+            return frame, info
+        self.stats["faces"] += 1
+        if self.cfg.preview:
             return frame, info
         crop, cbox = crop_face(frame, box, expand=0.35)
+        info["box"] = cbox
         if crop.size == 0:
             return frame, info
         anchors = anchors_in_crop(self.tracker.anchors, box, cbox)
+        info["anchors"] = anchors
+
+        passthrough = (self.effect.name == "identity" and self._prev_effect is None
+                       and self.cfg.pulse <= 0.0 and not self.cfg.debug_grid)
+        if passthrough:
+            return frame, info
 
         if self.cfg.pulse > 0.0:
             gain = 1.0 + self.cfg.pulse * math.sin(2.0 * math.pi * t / 2.0)
@@ -97,7 +148,7 @@ class Pipeline:
         t2 = time.perf_counter()
         out = paste_face(frame, face, cbox, feather=self.cfg.feather)
         self.timings["paste"].append(time.perf_counter() - t2)
-        info.update(grid=grid, box=cbox, anchors=anchors)
+        info["grid"] = grid
         return out, info
 
     def _grid(self, tensor, anchors, t: float):
@@ -115,9 +166,9 @@ class Pipeline:
 
     # --- boucle ------------------------------------------------------------
     def run(self) -> int:
-        if self.source == "image":
-            return self._run_image()
-        return self._run_stream()
+        code = self._run_image() if self.source == "image" else self._run_stream()
+        print(self.summary())
+        return code
 
     def _run_image(self) -> int:
         img = cv2.imread(self.image_path) if self.image_path else None
@@ -127,6 +178,10 @@ class Pipeline:
         out, info = self.process(img.copy(), 0.0)
         if info["grid"] is not None and self.cfg.debug_grid:
             render.draw_grid(out, info["grid"], info["box"])
+            render.draw_landmarks(out, info["anchors"], info["box"])
+        if self.cfg.split and self.raw_frame is not None:
+            render.draw_split(out, self.raw_frame,
+                              self._split_at(info, out.shape[1]))
         target = self.cfg.record
         if target is None:
             src = Path(self.image_path)
@@ -156,6 +211,8 @@ class Pipeline:
                 print(f"Caméra introuvable (indice {self.cfg.cam_index}). "
                       f"Vérifiez /dev/video*, ou utilisez --source image --image photo.jpg")
             return 1
+        if not is_file:
+            self._report_camera(cap)
         src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
         writer = None
         n_written = 0
@@ -170,9 +227,10 @@ class Pipeline:
                     break
                 frame = self._resize_input(frame)
                 wall = time.monotonic() - self._t0
-                t = wall if self.source == "webcam" else self._frame_idx / max(src_fps, 1.0)
+                video_t = self._frame_idx / max(src_fps, 1.0)
+                t = wall if self.source == "webcam" else video_t
                 if self.cfg.seconds is not None and \
-                        (wall if self.source == "webcam" else t) >= self.cfg.seconds:
+                        (wall if self.source == "webcam" else video_t) >= self.cfg.seconds:
                     break
                 if self.cfg.demo_seconds and t >= next_demo:
                     next_demo += self.cfg.demo_seconds
@@ -181,9 +239,11 @@ class Pipeline:
                 out, info = self.process(frame, t)
                 if info["grid"] is not None and self.cfg.debug_grid:
                     render.draw_grid(out, info["grid"], info["box"])
+                    render.draw_landmarks(out, info["anchors"], info["box"])
                     render.draw_box(out, info["box"])
                 if self.cfg.split and self.raw_frame is not None:
-                    render.draw_split(out, frame)
+                    render.draw_split(out, self.raw_frame,
+                                      self._split_at(info, out.shape[1]))
                 if writer is None and self.cfg.record is not None:
                     writer = FrameWriter(self.cfg.record, self._writer_fps(src_fps),
                                          (out.shape[1], out.shape[0]), self.cfg.export_h264)
@@ -194,7 +254,7 @@ class Pipeline:
                 self._frame_idx += 1
                 self.fps = self._tick_fps()
                 if self.cfg.clean:
-                    if self._check_stop_key(cv2.waitKey(1) & 0xFF if self._has_display() else 0xFF):
+                    if self._has_display() and self._check_stop_key(cv2.waitKey(1) & 0xFF):
                         break
                     continue
                 display = out.copy()
@@ -211,10 +271,12 @@ class Pipeline:
             cap.release()
             cv2.destroyAllWindows()
             if writer is not None:
-                path = writer.release(self.fps if self.source == "webcam" else None)
-                rate = self.fps if self.source == "webcam" else max(src_fps, 1.0)
+                elapsed = max(time.monotonic() - self._t0, 1e-6)
+                rate = (n_written / elapsed) if self.source == "webcam" \
+                    else max(src_fps, 1.0)
+                path = writer.release(rate)
                 print(f"[OK] vidéo finalisée: {path} ({n_written} frames, "
-                      f"{n_written / max(rate, 1e-6):.1f} s)")
+                      f"{n_written / max(rate, 1e-6):.1f} s, {rate:.1f} fps)")
         return 0
 
     def switch(self, name: str, t: float) -> None:
@@ -241,6 +303,19 @@ class Pipeline:
         return False
 
     # --- utilitaires -------------------------------------------------------
+    def summary(self) -> str:
+        """Ligne de mesures : débit réel, couverture visage, ms par étage."""
+        frames = max(self.stats["frames"], 1)
+        face_pct = 100.0 * self.stats["faces"] / frames
+        parts = [f"[stats] {self.stats['frames']} frames",
+                 f"{self.fps:.0f} fps" if self.source != "image" else "image",
+                 f"visage {face_pct:.0f}%"]
+        for key, label in (("detect", "detect"), ("warp", "warp"), ("paste", "paste")):
+            values = self.timings[key]
+            if values:
+                parts.append(f"{label} {1000.0 * float(np.median(values)):.1f} ms")
+        return " | ".join(parts)
+
     def _now(self) -> float:
         return (time.monotonic() - self._t0) if self.source == "webcam" \
             else self._frame_idx / max(self.cfg.fps_target, 1)
@@ -260,6 +335,13 @@ class Pipeline:
         p = 1000 * float(np.median(self.timings["paste"]))
         return f"detect {d:.1f} ms | warp {w:.1f} ms | paste {p:.1f} ms"
 
+    def _split_at(self, info: dict, width: int) -> float:
+        """Position de la charnière avant/après : centre du visage traité."""
+        box = info.get("box")
+        if box is None:
+            return 0.5
+        return (box[0] + box[2] / 2.0) / max(width, 1)
+
     def _writer_fps(self, src_fps: float) -> float:
         if self.source == "video" and 1.0 < src_fps <= 120:
             return src_fps
@@ -273,29 +355,34 @@ class Pipeline:
         if not self._has_display():
             return None
         try:
-            cv2.namedWindow("SnapFace", cv2.WINDOW_NORMAL)
+            if not self._window:
+                cv2.namedWindow("SnapFace", cv2.WINDOW_NORMAL)
+                self._window = True
             cv2.imshow("SnapFace", frame)
-            return (cv2.waitKey(0) or 0) & 0xFF if wait else (cv2.waitKey(1) & 0xFF)
+            key = cv2.waitKey(0) if wait else cv2.waitKey(1)
+            return (key if key is not None else 0) & 0xFF
         except cv2.error:
             cv2.destroyAllWindows()
+            self._window = False
             return None
 
     def _resize_input(self, frame: np.ndarray) -> np.ndarray:
+        """Ramène au format demandé sans jamais agrandir une source plus petite."""
         h, w = frame.shape[:2]
-        if (w, h) != (self.cfg.input_w, self.cfg.input_h):
-            return cv2.resize(frame, (self.cfg.input_w, self.cfg.input_h))
-        return frame
+        if (w, h) == (self.cfg.input_w, self.cfg.input_h):
+            return frame
+        if w <= self.cfg.input_w and h <= self.cfg.input_h:
+            return frame
+        scale = min(self.cfg.input_w / w, self.cfg.input_h / h)
+        return cv2.resize(frame, (int(round(w * scale)), int(round(h * scale))))
 
     def _open_source(self):
-        if self.source == "video":
-            cap = cv2.VideoCapture(self.video_path)
-            return (cap, True) if cap.isOpened() else (None, True)
-        cap = cv2.VideoCapture(self.cfg.cam_index)
-        if not cap.isOpened():
-            return None, False
-        for w, h in ((self.cfg.input_w, self.cfg.input_h), (960, 540), (640, 480)):
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-            if cap.get(cv2.CAP_PROP_FRAME_WIDTH) > 0:
-                break
-        return cap, False
+        return open_capture(self.cfg, self.source, self.video_path)
+
+    @staticmethod
+    def _report_camera(cap) -> None:
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cc = int(cap.get(cv2.CAP_PROP_FOURCC))
+        codec = "".join(chr((cc >> (8 * i)) & 0xFF) for i in range(4)).strip("\x00 ")
+        print(f"[cam] {w}x{h} {codec or '?'} — quitter avec q ou Échap")

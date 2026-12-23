@@ -3,6 +3,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import __version__
 from .config import Config
 from .pipeline import Pipeline
 
@@ -21,6 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="snapface",
         description="Filtres faciaux temps réel (OpenCV + YuNet + effet PyTorch).")
+    p.add_argument("--version", action="version", version=f"snapface {__version__}")
     p.add_argument("--source", choices=["webcam", "image", "video"], default="webcam",
                    help="Source d'entrée (défaut: webcam)")
     p.add_argument("--image", type=str, help="Chemin image (avec --source image)")
@@ -35,9 +37,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Périphérique PyTorch (défaut: auto)")
     p.add_argument("--demo", type=float, default=None,
                    help="Mode démo : cycle auto d'effets toutes les N secondes")
-    p.add_argument("--clean", action="store_true", help="Pas d'overlay texte/FPS à l'écran")
+    p.add_argument("--clean", action="store_true",
+                   help="Aucune fenêtre ni overlay : utile en headless (la vidéo est "
+                        "toujours écrite sans HUD)")
     p.add_argument("--record", type=str, help="Chemin de sortie vidéo (MP4)")
-    p.add_argument("--preview", action="store_true", help="N'applique pas l'effet (debug)")
+    p.add_argument("--preview", action="store_true",
+                   help="N'applique pas l'effet (debug de la détection)")
     p.add_argument("--crop-size", type=int, default=256, help="Résolution du crop (défaut: 256)")
     p.add_argument("--no-smooth", action="store_true", help="Désactive le lissage temporel")
     p.add_argument("--min-cutoff", type=float, default=1.2,
@@ -50,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--det-every", type=int, default=2,
                    help="Détecter 1 frame sur N (suivi optique entre-temps)")
     p.add_argument("--debug-grid", action="store_true",
-                   help="Affiche le maillage de déformation dans la vidéo")
+                   help="Affiche le maillage de déformation et les landmarks")
     p.add_argument("--split", action="store_true", help="Split avant/après à l'écran")
     p.add_argument("--pulse", type=float, default=0.0,
                    help="Pulsation de l'effet, amplitude 0..1 (ex: 0.3)")
@@ -70,7 +75,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
         effect=args.effect,
         device=args.device,
         demo_seconds=args.demo,
-        clean=args.clean or args.record is not None,
+        clean=args.clean,
         record=Path(args.record) if args.record else None,
         smooth_alpha=1.0 if args.no_smooth else 0.45,
         conf_threshold=args.conf,

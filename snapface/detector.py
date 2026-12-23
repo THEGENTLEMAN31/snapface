@@ -29,6 +29,9 @@ class FaceDetector:
         self._scale = 1.0
         self._detector = None
         self.conf_threshold = float(conf_threshold)
+        log = cv2.utils.logging
+        previous = log.getLogLevel()
+        log.setLogLevel(log.LOG_LEVEL_ERROR)
         try:
             self._detector = cv2.FaceDetectorYN.create(
                 model=str(YUNET_PATH), config="", input_size=(320, 320),
@@ -36,6 +39,8 @@ class FaceDetector:
             self._using = "yunet"
         except Exception:
             self._detector = None
+        finally:
+            log.setLogLevel(previous)
 
     def detect(self, frame_bgr: np.ndarray) -> Detection | None:
         """Retourne la détection la plus confiante, ou None."""
