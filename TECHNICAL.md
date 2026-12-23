@@ -14,16 +14,16 @@ Mesures (RTX 3050 Laptop, crop 256, frame 1280×720, `scripts/bench.py`) :
 
 | Étage | CUDA (médiane) | CPU (médiane) | Rôle |
 |---|---|---|---|
-| détection YuNet (480 px) | 6,89 ms | 8,09 ms | avant-plan, 1 frame sur 2 |
-| copie vers tensor | 0,47 ms | 0,49 ms | CPU → GPU |
-| warp `grid_sample` | **0,13 ms** | 1,46 ms | cœur de l'effet |
-| retour en uint8 | 0,68 ms | 0,38 ms | GPU → CPU |
-| fusion + feather | 2,71 ms | 3,02 ms | numpy |
-| **total / frame** | **10,87 ms** | 13,43 ms | |
-| débit théorique | 92 fps | 74 fps | |
-| débit mesuré (bout en bout) | **76,8 fps** | 59,8 fps | visage détecté sur 100 % des frames |
+| détection YuNet (480 px) | 6,00 ms | 7,07 ms | avant-plan, 1 frame sur 2 |
+| copie vers tensor | 0,45 ms | 0,43 ms | CPU → GPU |
+| warp `grid_sample` | **0,11 ms** | 1,58 ms | cœur de l'effet |
+| retour en uint8 | 0,59 ms | 0,40 ms | GPU → CPU |
+| fusion + feather | 2,60 ms | 2,96 ms | numpy |
+| **total / frame** | **9,74 ms** | **12,43 ms** | |
+| débit théorique | 103 fps | 81 fps | |
+| débit mesuré (flux 1280×720) | **69,2 fps** | 57,7 fps | visage détecté sur 100 % des frames |
 
-Conséquence contre-intuitive et assumée : **le warp GPU ne représente que 1,2 %
+Conséquence contre-intuitive et assumée : **le warp GPU ne représente que 1,1 %
 du budget**. Le coût est la détection et la fusion, pas la déformation. C'est
 précisément pour cela que PyTorch est cantonné au crop.
 
@@ -77,8 +77,8 @@ Mesure A/B sur 200 frames de visage en mouvement (translation + rotation) :
 
 | | sans lissage | One Euro | gain |
 |---|---|---|---|
-| instabilité du centre (px) | 5,73 | **2,82** | ÷ 2,0 |
-| variation de la taille (CV) | 3,03 % | 2,40 % | −21 % |
+| instabilité du centre (px) | 3,10 | **0,76** | ÷ 4,1 |
+| variation de la taille (CV) | 2,37 % | 2,29 % | −3 % |
 
 L'EMA précédente n'était pas mesurée ; elle n'est plus dans le code.
 
@@ -151,7 +151,68 @@ de 12 s à 7 fps produisait un MP4 de 2,9 s. Le fichier est donc ré-encodé à 
 fermeture avec ffmpeg, en H.264 CRF 18, à la **cadence mesurée** (`-r` avant
 `-i`) : la durée du fichier correspond au temps réel.
 
-### 11. Options écartées
+### 11. Capture en MJPG : la webcam était le vrai goulot
+
+La première mesure « temps réel » tombait à 4-7 fps alors que le pipeline coûte
+~10 ms par frame. En cause, la capture : `cv2.VideoCapture` ouvre la webcam en
+**YUYV** (non compressé), ce qui sature le bus USB pour du 720p. La même caméra
+en **MJPG** monte à 15 fps, soit la limite matérielle de ce modèle.
+
+Décision : la capture demande explicitement `CAP_PROP_FOURCC = MJPG` puis la
+résolution et le FPS cible. Le pipeline ne redimensionne plus jamais une source
+plus petite que le format demandé (aucun upscale inutile) : la taille de sortie
+suit la source réelle.
+
+### 12. La vidéo enregistrée n'impose plus de cacher la fenêtre
+
+`--record` forçait `clean`, donc fermait l'aperçu : on enregistrait à l'aveugle
+et les touches `1`-`8`, `d`, `s`, `q` ne répondaient plus. Le HUD était déjà
+dessiné sur une **copie** de la frame avant écriture, donc la vidéo restait
+propre par construction.
+
+Décision : `--record` ne touche plus à l'affichage. `--clean` veut dire « ni
+fenêtre ni overlay » (usage headless). La frame écrite ne contient jamais de
+texte ; le maillage et le split, eux, sont des contenus demandés explicitement
+et restent dans le fichier.
+
+### 13. Identité gratuite et cache de grille
+
+Deux optimisations qui se voient à l'écran :
+
+- `identity` renvoie la frame **sans passer par PyTorch** (ni crop, ni
+  rééchantillonnage) : le témoin est strictement identique à la source, ce qui
+  rend le split avant/après honnête.
+- `Effect.grid_for` met la grille en cache. La clé n'incluait que
+  `(h, w, anchors)` et les ancres changent à chaque frame : le cache était
+  invalidé en permanence. Les effets centrés déclarent maintenant
+  `uses_anchors = False` et ne recalculent plus rien ; seuls `big_eyes` et
+  `big_mouth` dépendent des landmarks.
+
+### 14. OpenCV 5 : `putText` élargit l'avance des glyphes avec `thickness`
+
+Le contour lisible du HUD était obtenu en dessinant le texte deux fois
+(`thickness + 2` en sombre, puis la couleur par-dessus). Sous OpenCV 5,
+`thickness` modifie aussi **l'avance** des caractères : `getTextSize` renvoie
+252 px pour une chaîne à `thickness=1` et 272 px à `thickness=3`. La passe
+sombre débordait donc de ~20 px et laissait les derniers caractères en fantôme
+noir en fin de ligne.
+
+Décision : le contour est obtenu par quatre passes décalées de `thickness`
+pixels, à avance constante. Le bug était visible sur chaque bandeau du HUD et
+du showreel.
+
+### 15. Showreel généré, pas monté
+
+`snapface/demo.py` assemble un MP4 continu : cartons, puis pour chaque effet une
+phase « maillage » (grille déformée + landmarks), une phase effet seul et une
+phase split avant/après, avec bandeaux et libellés. Le plan est un zoom lent
+(Ken Burns) sur une photo, ce qui exerce le suivi sans caméra.
+
+Les transitions utilisent le morph de grilles existant : un seul
+`grid_sample` sur une grille interpolée. Rendu complet : 870 frames 720p en
+~34 s sur ce poste, soit ~26 fps de rendu offline (la vidéo, elle, est à 30 fps).
+
+### 16. Options écartées
 
 - **Transfert de style neuronal (AdaIN)** : ~18 ms par frame sur ce GPU, plus
   une incohérence temporelle qui exigerait un blending par flux — pour un
@@ -161,7 +222,7 @@ fermeture avec ffmpeg, en H.264 CRF 18, à la **cadence mesurée** (`-r` avant
 - **Réseau de flux optique (RAFT)** : 30 à 50 ms, hors budget.
 - **Thread de détection**, voir §6.
 - **`torch.compile` / fp16** : `grid_sample` est limité par la bande passante
-  mémoire, pas par le calcul ; aucun gain attendu à 0,13 ms.
+  mémoire, pas par le calcul ; aucun gain attendu à 0,11 ms.
 
 ## Limites connues
 
@@ -178,12 +239,14 @@ fermeture avec ffmpeg, en H.264 CRF 18, à la **cadence mesurée** (`-r` avant
 ## Reproductibilité
 
 ```bash
-./.venv/bin/python -m pytest                      # 41 tests
+./.venv/bin/python -m pytest                      # 47 tests
 ./.venv/bin/python scripts/bench.py --json b.json # perfs + jitter A/B
 ./.venv/bin/python scripts/generate_samples.py --dir samples
+./.venv/bin/python scripts/demo.py                # showreel out/demo.mp4
 ./.venv/bin/python scripts/review.py --video out.mp4 --strict
 ```
 
 Le banc d'essai a besoin d'une vidéo contenant un visage : `--video` accepte
-n'importe quel fichier local, et le script `bench.py` retombe sur une photo fixe
-si la vidéo est absente.
+n'importe quel fichier local ; sinon `bench.py` fabrique un clip 1280×720 de
+6 s par zoom avant sur une photo de test, si bien que les mesures de flux et de
+jitter sont toujours disponibles.
