@@ -16,3 +16,7 @@ out/
 *.avi
 samples/
 *.png.real
+
+# Médias de démonstration (versionnés)
+!docs/media/
+!docs/media/**
