@@ -24,15 +24,25 @@ class FrameWriter:
         self._w = None
         self._codec = None
         self._n = 0
-        for cc in self.CODECS:
-            w = cv2.VideoWriter(str(self.raw), cv2.VideoWriter_fourcc(*cc),
-                                self.fps, self.size)
-            if w.isOpened():
-                self._w, self._codec = w, cc
-                break
-            w.release()
+        log = cv2.utils.logging
+        previous = log.getLogLevel()
+        log.setLogLevel(log.LOG_LEVEL_SILENT)
+        try:
+            for cc in self._candidates():
+                w = cv2.VideoWriter(str(self.raw), cv2.VideoWriter_fourcc(*cc),
+                                    self.fps, self.size)
+                if w.isOpened():
+                    self._w, self._codec = w, cc
+                    break
+                w.release()
+        finally:
+            log.setLogLevel(previous)
         if self._w is None:
             raise ValueError(f"Aucun codec vidéo disponible pour {self.path}")
+
+    def _candidates(self) -> tuple[str, ...]:
+        """Inter médiaire : mp4v suffit quand un ré-encodage H.264 suit."""
+        return self.CODECS if not self.export_h264 else ("mp4v",)
 
     def write(self, frame: np.ndarray) -> None:
         if frame.shape[1] != self.size[0] or frame.shape[0] != self.size[1]:
